@@ -1,283 +1,208 @@
-import os
-import pandas as pd
-import pymysql
+import tempfile
 import streamlit as st
+import pymysql
+import pandas as pd
 
-st.set_page_config(
-    page_title="服飾資料庫 Dashboard",
-    page_icon="👗",
-    layout="wide",
-)
+st.set_page_config(page_title="服飾資料庫 Dashboard", layout="wide")
 
-st.markdown(
-    """
-    <style>
-    .hero-title {
-        font-size: 2rem;
-        font-weight: 800;
-        color: #111827;
-        margin-bottom: 0.25rem;
-    }
-    .hero-sub {
-        color: #6b7280;
-        margin-bottom: 1.25rem;
-    }
-    .product-card {
-        border: 1px solid #e5e7eb;
-        border-radius: 14px;
-        padding: 12px;
-        margin-bottom: 18px;
-        background: #ffffff;
-        box-shadow: 0 3px 10px rgba(15, 23, 42, 0.05);
-        transition: transform 0.15s ease, box-shadow 0.15s ease;
-    }
-    .product-card:hover {
-        transform: translateY(-3px);
-        box-shadow: 0 8px 20px rgba(15, 23, 42, 0.09);
-    }
-    .product-img {
-        width: 100%;
-        height: 220px;
-        object-fit: cover;
-        border-radius: 10px;
-        background-color: #f3f4f6;
-        margin-bottom: 10px;
-    }
-    .badge-row {
-        display: flex;
-        gap: 6px;
-        flex-wrap: wrap;
-        margin-bottom: 6px;
-    }
-    .badge-cat {
-        background: #eef2ff;
-        color: #3730a3;
-        font-size: 12px;
-        font-weight: 600;
-        padding: 2px 8px;
-        border-radius: 999px;
-    }
-    .badge-brand {
-        background: #ecfdf5;
-        color: #065f46;
-        font-size: 12px;
-        font-weight: 600;
-        padding: 2px 8px;
-        border-radius: 999px;
-    }
-    .prod-title {
-        font-size: 15px;
-        font-weight: 700;
-        color: #111827;
-        margin-bottom: 4px;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-    }
-    .prod-price {
-        font-size: 18px;
-        font-weight: 800;
-        color: #dc2626;
-        margin-bottom: 4px;
-    }
-    .prod-meta {
-        font-size: 12.5px;
-        color: #4b5563;
-        line-height: 1.5;
-    }
-    </style>
-    """,
-    unsafe_allow_html=True,
-)
+st.markdown("""
+<style>
+.product-card {
+    background: #ffffff;
+    border-radius: 12px;
+    padding: 14px;
+    box-shadow: 0 4px 12px rgba(0,0,0,0.08);
+    margin-bottom: 18px;
+    border: 1px solid #ececec;
+}
+.product-img {
+    width: 100%;
+    height: 220px;
+    object-fit: cover;
+    border-radius: 8px;
+    margin-bottom: 10px;
+}
+.cat-badge {
+    display: inline-block;
+    background: #eef2ff;
+    color: #4338ca;
+    padding: 2px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    margin-right: 6px;
+}
+.brand-text {
+    font-size: 12px;
+    color: #6b7280;
+}
+.meta-text {
+    font-size: 13px;
+    color: #4b5563;
+    margin: 4px 0;
+}
+.price-text {
+    color: #e11d48;
+    font-size: 18px;
+    font-weight: 700;
+    margin-top: 6px;
+}
+</style>
+""", unsafe_allow_html=True)
+
+CATEGORY_MAP = {
+    1: "上衣",
+    2: "褲裝",
+    3: "裙裝",
+    4: "外套",
+    5: "洋裝",
+    6: "運動服飾",
+}
+
+BRAND_MAP = {
+    1: "品牌 A",
+    2: "品牌 B",
+    3: "品牌 C",
+    4: "品牌 D",
+    5: "品牌 E",
+}
 
 
-def get_db_config():
-    cfg = {}
-    for key in ["TIDB_HOST", "TIDB_PORT", "TIDB_USER", "TIDB_PASSWORD", "TIDB_DB"]:
-        if key in st.secrets:
-            cfg[key] = str(st.secrets[key])
-        elif os.getenv(key):
-            cfg[key] = os.getenv(key)
-    return cfg
+def get_connection():
+    with tempfile.NamedTemporaryFile(delete=False, suffix=".pem") as f:
+        f.write(st.secrets["DB_CA"].encode("utf-8"))
+        ca_path = f.name
 
-
-@st.cache_data(ttl=60)
-def load_from_db(cfg: dict):
-    use_ssl = str(cfg.get("TIDB_PORT", "4000")) == "4000" or "tidbcloud" in cfg.get("TIDB_HOST", "").lower()
-    connect_kwargs = dict(
-        host=cfg["TIDB_HOST"],
-        port=int(cfg.get("TIDB_PORT", "4000")),
-        user=cfg["TIDB_USER"],
-        password=cfg["TIDB_PASSWORD"],
-        database=cfg.get("TIDB_DB", "clothing_store"),
-        charset="utf8mb4",
+    return pymysql.connect(
+        host=st.secrets["DB_HOST"],
+        port=int(st.secrets["DB_PORT"]),
+        user=st.secrets["DB_USER"],
+        password=st.secrets["DB_PASSWORD"],
+        database=st.secrets.get("DB_NAME", "defaultdb"),
+        ssl={"ca": ca_path},
+        cursorclass=pymysql.cursors.Cursor,
     )
-    if use_ssl:
-        connect_kwargs["ssl"] = {"ssl": {}}
 
-    conn = pymysql.connect(**connect_kwargs)
+
+def table_exists(conn, table_name: str) -> bool:
+    sql = """
+    SELECT COUNT(*)
+    FROM information_schema.tables
+    WHERE table_schema = DATABASE() AND table_name = %s
+    """
+    with conn.cursor() as cur:
+        cur.execute(sql, (table_name,))
+        count = cur.fetchone()[0]
+    return count > 0
+
+
+@st.cache_data(ttl=600)
+def load_clothing_data():
+    conn = get_connection()
     try:
-        clothing_df = pd.read_sql(
-            """
+        has_clothing = table_exists(conn, "clothing")
+        has_products = table_exists(conn, "products")
+        has_categories = table_exists(conn, "categories")
+        has_brands = table_exists(conn, "brands")
+
+        if not has_clothing and not has_products:
+            raise RuntimeError("資料庫中找不到 clothing 或 products 資料表。")
+
+        base_table = "clothing" if has_clothing else "products"
+
+        if has_categories and has_brands:
+            sql = f"""
             SELECT
                 c.product_id,
                 c.product_name,
-                c.category_id,
-                cat.category_name,
-                c.brand_id,
-                b.brand_name,
-                b.country,
+                COALESCE(cat.category_name, CONCAT('類別 ', c.category_id)) AS category_name,
+                COALESCE(b.brand_name, CONCAT('品牌 ', c.brand_id)) AS brand_name,
                 c.color,
                 c.size,
                 c.price,
                 c.stock_qty,
                 c.listed_date,
                 c.image_url
-            FROM clothing c
-            JOIN categories cat ON c.category_id = cat.category_id
-            JOIN brands b ON c.brand_id = b.brand_id
-            ORDER BY c.product_id
-            """,
-            conn,
-        )
-        sales_df = pd.read_sql(
+            FROM {base_table} c
+            LEFT JOIN categories cat ON c.category_id = cat.category_id
+            LEFT JOIN brands b ON c.brand_id = b.brand_id
+            ORDER BY c.product_id;
             """
+            df = pd.read_sql(sql, conn)
+        else:
+            sql = f"""
             SELECT
-                COUNT(DISTINCT o.order_id) AS completed_orders,
-                COALESCE(SUM(oi.quantity), 0) AS completed_qty,
-                COALESCE(SUM(oi.quantity * oi.unit_price), 0) AS completed_revenue
-            FROM orders o
-            JOIN order_items oi ON o.order_id = oi.order_id
-            WHERE o.status = '已完成'
-            """,
-            conn,
-        )
+                product_id,
+                product_name,
+                category_id,
+                brand_id,
+                color,
+                size,
+                price,
+                stock_qty,
+                listed_date,
+                image_url
+            FROM {base_table}
+            ORDER BY product_id;
+            """
+            df = pd.read_sql(sql, conn)
+            df["category_name"] = df["category_id"].map(CATEGORY_MAP).fillna(
+                df["category_id"].apply(lambda x: f"類別 {x}")
+            )
+            df["brand_name"] = df["brand_id"].map(BRAND_MAP).fillna(
+                df["brand_id"].apply(lambda x: f"品牌 {x}")
+            )
+
+        return df
     finally:
         conn.close()
-    return clothing_df, sales_df
 
 
-@st.cache_data
-def load_fallback_from_github():
-    base = "https://raw.githubusercontent.com/aaaa1444/服裝資料庫項目/main/csv_tables"
-    cat = pd.read_csv(f"{base}/1_categories.csv")
-    brands = pd.read_csv(f"{base}/2_brands.csv")
-    clothing = pd.read_csv(f"{base}/3_clothing.csv")
-    orders = pd.read_csv(f"{base}/5_orders.csv")
-    items = pd.read_csv(f"{base}/6_order_items.csv")
+st.title("服飾資料庫 Dashboard")
 
-    df = (
-        clothing.merge(cat, on="category_id", how="left")
-        .merge(brands, on="brand_id", how="left")
-        .sort_values("product_id")
-    )
-    done_orders = orders[orders["status"] == "已完成"]["order_id"]
-    done_items = items[items["order_id"].isin(done_orders)].copy()
-    done_items["subtotal"] = done_items["quantity"] * done_items["unit_price"]
-    sales_df = pd.DataFrame(
-        [
-            {
-                "completed_orders": int(done_orders.nunique()),
-                "completed_qty": int(done_items["quantity"].sum()),
-                "completed_revenue": float(done_items["subtotal"].sum()),
-            }
-        ]
-    )
-    return df, sales_df
+try:
+    df = load_clothing_data()
+except Exception as e:
+    st.error(f"讀取資料庫時發生錯誤：{e}")
+    st.stop()
 
+if df.empty:
+    st.warning("目前資料表中沒有任何商品資料。")
+    st.stop()
 
-st.markdown('<div class="hero-title">服飾商品資料庫與展示 Dashboard</div>', unsafe_allow_html=True)
-st.markdown(
-    '<div class="hero-sub">串接 TiDB Cloud / GitHub 圖片管理架構 · 60 款服飾卡片檢索與已完成訂單統計</div>',
-    unsafe_allow_html=True,
+selected_cat = st.selectbox(
+    "篩選服飾類別",
+    ["全部"] + sorted(df["category_name"].dropna().unique().tolist())
 )
+filtered_df = df if selected_cat == "全部" else df[df["category_name"] == selected_cat]
 
-cfg = get_db_config()
-data_source_label = ""
+m1, m2, m3 = st.columns(3)
+m1.metric("商品款數", f"{len(filtered_df)} 款")
+m2.metric("平均定價", f"${filtered_df['price'].mean():.0f}")
+m3.metric("總庫存數量", f"{int(filtered_df['stock_qty'].sum())} 件")
 
-if {"TIDB_HOST", "TIDB_USER", "TIDB_PASSWORD"}.issubset(cfg.keys()):
-    try:
-        df_clothing, df_sales = load_from_db(cfg)
-        data_source_label = f"已連線資料庫：{cfg.get('TIDB_DB', 'clothing_store')} ({cfg['TIDB_HOST']})"
-    except Exception as exc:
-        st.warning(f"TiDB Cloud 連線失敗，暫改載入 GitHub CSV 備援資料：{exc}")
-        df_clothing, df_sales = load_fallback_from_github()
-        data_source_label = "資料來源：GitHub CSV 備援模式"
-else:
-    st.info("尚未設定 TiDB Cloud 連線資訊（`TIDB_HOST` / `TIDB_USER` / `TIDB_PASSWORD`），目前展示 GitHub CSV 備援資料。")
-    df_clothing, df_sales = load_fallback_from_github()
-    data_source_label = "資料來源：GitHub CSV 備援模式"
+cols = st.columns(4)
+for idx, row in filtered_df.reset_index(drop=True).iterrows():
+    with cols[idx % 4]:
+        img_url = str(row["image_url"]).strip() if pd.notna(row["image_url"]) else ""
+        if "/blob/" in img_url and "github.com/" in img_url:
+            img_url = img_url.replace("https://github.com/", "https://raw.githubusercontent.com/").replace("/blob/", "/")
 
-st.caption(data_source_label)
+        img_html = (
+            f'<img src="{img_url}" class="product-img" alt="{row["product_name"]}">'
+            if img_url.startswith("http")
+            else '<div class="product-img" style="display:flex;align-items:center;justify-content:center;background:#f3f4f6;color:#9ca3af;">無圖片網址</div>'
+        )
 
-# 頂部統計指標
-k1, k2, k3, k4 = st.columns(4)
-k1.metric("服飾總款式", f"{len(df_clothing)} 款")
-k2.metric("已完成訂單數", f"{int(df_sales['completed_orders'].iloc[0])} 筆")
-k3.metric("已完成銷售件數", f"{int(df_sales['completed_qty'].iloc[0]):,} 件")
-k4.metric("已完成成交總額", f"NT$ {float(df_sales['completed_revenue'].iloc[0]):,.0f}")
-
-st.divider()
-
-# 篩選與排序列
-f1, f2, f3, f4 = st.columns([1.2, 1.2, 1.6, 1.2])
-cat_options = ["全部類別"] + sorted(df_clothing["category_name"].dropna().unique().tolist())
-brand_options = ["全部品牌"] + sorted(df_clothing["brand_name"].dropna().unique().tolist())
-
-sel_cat = f1.selectbox("服飾類別", cat_options)
-sel_brand = f2.selectbox("合作品牌", brand_options)
-keyword = f3.text_input("搜尋編號 / 名稱 / 顏色", placeholder="例如：P0001、外套、白色")
-sort_by = f4.selectbox("排序方式", ["商品編號 (預設)", "價格：高 → 低", "價格：低 → 高", "庫存：多 → 少"])
-
-filtered = df_clothing.copy()
-if sel_cat != "全部類別":
-    filtered = filtered[filtered["category_name"] == sel_cat]
-if sel_brand != "全部品牌":
-    filtered = filtered[filtered["brand_name"] == sel_brand]
-if keyword.strip():
-    kw = keyword.strip()
-    filtered = filtered[
-        filtered["product_id"].astype(str).str.contains(kw, case=False, na=False)
-        | filtered["product_name"].astype(str).str.contains(kw, case=False, na=False)
-        | filtered["color"].astype(str).str.contains(kw, case=False, na=False)
-    ]
-
-if sort_by == "價格：高 → 低":
-    filtered = filtered.sort_values("price", ascending=False)
-elif sort_by == "價格：低 → 高":
-    filtered = filtered.sort_values("price", ascending=True)
-elif sort_by == "庫存：多 → 少":
-    filtered = filtered.sort_values("stock_qty", ascending=False)
-else:
-    filtered = filtered.sort_values("product_id", ascending=True)
-
-st.subheader(f"商品卡片一覽（顯示 {len(filtered)} / {len(df_clothing)} 件）")
-
-cols_per_row = 4
-rows = [filtered.iloc[i : i + cols_per_row] for i in range(0, len(filtered), cols_per_row)]
-
-for row_df in rows:
-    cols = st.columns(cols_per_row)
-    for idx, (_, item) in enumerate(row_df.iterrows()):
-        with cols[idx]:
-            img_url = item["image_url"] if pd.notna(item["image_url"]) else ""
-            st.markdown(
-                f"""
-                <div class="product-card">
-                    <img class="product-img" src="{img_url}" alt="{item['product_name']}" loading="lazy" />
-                    <div class="badge-row">
-                        <span class="badge-cat">{item['category_name']}</span>
-                        <span class="badge-brand">{item['brand_name']}</span>
-                    </div>
-                    <div class="prod-title" title="{item['product_id']} {item['product_name']}">
-                        {item['product_id']} · {item['product_name']}
-                    </div>
-                    <div class="prod-price">NT$ {float(item['price']):,.0f}</div>
-                    <div class="prod-meta">
-                        顏色：{item['color']} ｜ 尺寸：{item['size']}<br/>
-                        庫存：{int(item['stock_qty'])} 件 ｜ 上架：{item['listed_date']}
-                    </div>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
+        st.markdown(f"""
+        <div class="product-card">
+            {img_html}
+            <div>
+                <span class="cat-badge">{row['category_name']}</span>
+                <span class="brand-text">{row['brand_name']}</span>
+            </div>
+            <h4 style="margin:8px 0 4px 0;">{row['product_name']}</h4>
+            <p class="meta-text">規格：{row['color']} / {row['size']}｜庫存：{row['stock_qty']} 件</p>
+            <div class="price-text">${row['price']:,.0f}</div>
+        </div>
+        """, unsafe_allow_html=True)
